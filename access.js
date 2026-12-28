@@ -47,7 +47,7 @@ function accounts(device, session, relay) {
       }
       location.reload();
     });
-    b.id='easonSignOut';b.title='登出本站 Google 帳號';
+    b.id='easonSignOut';b.title='登出 EASON（兩站及所有裝置）';
     b.style.cssText='position:fixed;bottom:12px;right:12px;z-index:10000;width:auto;margin:0;padding:5px 10px;border-radius:8px;border:1px solid #7898;background:#163847;color:white;font:13px system-ui;cursor:pointer';
     document.body.append(b);
   }
@@ -58,11 +58,13 @@ function accounts(device, session, relay) {
     box.removeAttribute('data-loading');
     const title=box.querySelector('h1'), detail=box.querySelector('p');
     title.textContent='登入 EASON';
-    detail.textContent='兩站共用 Google 帳號白名單。';
+    detail.textContent='使用已核准的 Google 帳號即可進入兩個網站。';
     box.querySelectorAll('button').forEach(el=>el.hidden=true);
     const row=document.createElement('div');row.style.marginTop='18px';box.append(row);
     const fail=()=>{detail.textContent='驗證未完成或已逾時，請重新登入。';row.replaceChildren(button('再試一次',()=>location.reload()));};
     try{
+      // GSI verifies the HTTPS origin. Never send a page path or query to Google.
+      document.querySelector('meta[name=referrer]').content='strict-origin';
       const {client,nonce}=await send('google-start');
       if(!client||!nonce)throw Error();
       await new Promise((resolve,reject)=>{
@@ -228,15 +230,11 @@ function accounts(device, session, relay) {
           return account.login();
         }
         account.logout();
-        if (status === 'restricted') {
-          show('此帳號尚無主站權限','請由管理者在網站訪問管理勾選主站。');
-          return repeat(30000);
-        }
         const pending = status === 'pending', blocked = status === 'block';
         const denied = status === 'denied';
         requestButton.textContent = denied || status === 'expired' ? '重新申請訪問' : '申請訪問';
         show(pending ? '等待核准' : blocked ? '訪問已封鎖' : denied ? '本次申請已拒絕' : status === 'expired' ? '訪問已到期' : (document.getElementById('easonSignOut')?'帳號尚未獲准':'此裝置尚未獲准'),
-          pending ? '申請已送出。管理者核准後，這個頁面會自動開啟。' : blocked ? '這個瀏覽器目前無法訪問網站。' :
+          pending ? '申請已送出。核准後兩站都能使用，這個頁面會自動開啟。' : blocked ? '目前無法訪問 EASON。' :
           denied ? '如仍需要訪問，可以重新送出申請。' :
           status === 'seen' ? '網站已記錄本次來訪的公網 IP、瀏覽器及作業系統。送出申請後，管理者會收到通知。' :
           '網站訪問需要管理者核准。送出申請後，管理者會收到通知。',
