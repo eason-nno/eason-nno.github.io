@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src https://easonagents-share.pages.dev; base-uri 'none'; form-action 'none'">
+<title>工程圖譜 · 確認訪問權限</title></head>
+<body>正在確認訪問權限…
+<script>
+(async()=>{
+ 'use strict';
+ if(self!==top || location.origin!=='https://eason-nno.github.io')return;
+ const binding=location.hash.slice(1);
+ history.replaceState(null,'',location.pathname);
+ const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+ if(!hex(binding))return;
+ let result='unlinked';
+ try{
+   const device=localStorage.getItem('eason.site.device.v1');
+   if(hex(device)){
+     const session=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
+     const response=await fetch('https://easonagents-share.pages.dev/site-bridge/access/status?work='+binding,{
+       headers:{Authorization:'Bearer '+device,'X-Eason-Session':session},
+       credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000)
+     });
+     if(!response.ok)throw Error();
+     const data=await response.json();
+     if(data.status==='transfer'&&hex(data.code))result=data.code;
+     else if(data.status!=='unlinked')result='unavailable';
+   }
+ }catch{result='unavailable';}
+ location.replace('https://eason-work.github.io/#work-result='+result);
+})();
+</script></body></html>
