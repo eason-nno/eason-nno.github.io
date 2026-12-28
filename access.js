@@ -1,5 +1,95 @@
 (async function () {
   'use strict';
+// EASON shared sign-in. The only persistent value is an opaque, per-origin session handle.
+function accounts(device, session, relay) {
+  const key='eason.google.v1', identity='eason.site.device.v1';
+  let frame, ready, started=false;
+  const send=async(type,extra={})=>{
+    if(!ready){
+      frame=document.createElement('iframe');
+      frame.hidden=true;
+      frame.title='EASON 帳號驗證';
+      ready=new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>{window.removeEventListener('message',accept);reject(Error());},20000);
+        function accept(e){
+          if(e.origin!==relay||e.source!==frame.contentWindow||e.data?.type!=='google-ready')return;
+          window.removeEventListener('message',accept);clearTimeout(timeout);resolve();
+        }
+        window.addEventListener('message',accept);
+      });
+      frame.src=relay+'/site/atlas/gate?bridge=1';
+      document.body.append(frame);
+    }
+    await ready;
+    return new Promise((resolve,reject)=>{
+      const id=crypto.randomUUID();
+      const timeout=setTimeout(()=>{window.removeEventListener('message',reply);reject(Error());},19000);
+      function reply(e){
+        if(e.origin!==relay||e.source!==frame.contentWindow||e.data?.type!==type||e.data.id!==id)return;
+        window.removeEventListener('message',reply);clearTimeout(timeout);
+        if(e.data.result)resolve(e.data.result);else reject(Error());
+      }
+      window.addEventListener('message',reply);
+      frame.contentWindow.postMessage({type,id,device,session,...extra},relay);
+    });
+  };
+  const button=(title,fn)=>{
+    const b=document.createElement('button');b.type='button';b.textContent=title;b.onclick=fn;return b;
+  };
+  function logout(){
+    if(localStorage.getItem(key)!==device.slice(0,12)||document.getElementById('easonSignOut'))return;
+    const b=button('登出',async()=>{
+      b.disabled=true;
+      try{await send('google-out');}
+      catch{b.textContent='登出失敗，重試';b.disabled=false;return;}
+      if(localStorage.getItem(identity)===device){
+        localStorage.removeItem(identity);localStorage.removeItem(key);
+      }
+      location.reload();
+    });
+    b.id='easonSignOut';b.title='登出本站 Google 帳號';
+    b.style.cssText='position:fixed;bottom:12px;right:12px;z-index:10000;width:auto;margin:0;padding:5px 10px;border-radius:8px;border:1px solid #7898;background:#163847;color:white;font:13px system-ui;cursor:pointer';
+    document.body.append(b);
+  }
+  async function login(){
+    if(started)return;
+    started=true;
+    const box=document.querySelector('main');
+    box.removeAttribute('data-loading');
+    const title=box.querySelector('h1'), detail=box.querySelector('p');
+    title.textContent='登入 EASON';
+    detail.textContent='兩站共用 Google 帳號白名單。';
+    box.querySelectorAll('button').forEach(el=>el.hidden=true);
+    const row=document.createElement('div');row.style.marginTop='18px';box.append(row);
+    const fail=()=>{detail.textContent='驗證未完成或已逾時，請重新登入。';row.replaceChildren(button('再試一次',()=>location.reload()));};
+    try{
+      const {client,nonce}=await send('google-start');
+      if(!client||!nonce)throw Error();
+      await new Promise((resolve,reject)=>{
+        const script=document.createElement('script');
+        script.onload=resolve;script.onerror=reject;
+        script.src='https://accounts.google.com/gsi/client';
+        document.head.append(script);
+      });
+      google.accounts.id.initialize({client_id:client,nonce,auto_select:false,callback:async({credential})=>{
+        try{
+          detail.textContent='正在核對帳號權限…';
+          const result=await send('google-login',{nonce,credential});
+          if(!/^[a-f0-9]{64}$/.test(result.device))throw Error();
+          localStorage.setItem(identity,result.device);
+          localStorage.setItem(key,result.device.slice(0,12));
+          location.reload();
+        }catch{fail();}
+      }});
+      google.accounts.id.renderButton(row,{theme:'outline',size:'large',locale:'zh_TW',text:'signin_with'});
+    }catch{fail();}
+  }
+  window.addEventListener('storage',e=>{
+    if(e.key===identity&&e.newValue!==device)location.reload();
+  });
+  return {login,logout};
+}
+
   const host = 'https://easonagents-share.pages.dev';
   const bridge = host + '/site-bridge/';
   const reportPath = /^\/reports\/[A-Za-z0-9_-]+\/report\.html$/;
@@ -9,7 +99,7 @@
   const asset = report ? path.slice(1) : debate ? 'debate.html' : 'index.html';
   const get = id => document.getElementById(id);
   const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2,'0')).join('');
-  let device, session, active = false, busy = false, timer, popup, previous;
+  let account, device, session, active = false, busy = false, timer, popup, previous;
   const requestButton = get('request'), linkButton = get('link'), retryButton = get('retry');
 
   if (!['/', '/index.html', '/debate', '/debate.html'].includes(path) && !reportPath.test(path)) {
@@ -120,26 +210,37 @@
     throw Error();
   }
   async function check(firstVisit = false) {
-    if (busy) return;
+    if (busy || document.getElementById('googleLogin')) return;
     busy = true;
     try {
       const {status, page} = firstVisit ? await enter() : {status: await accessStatus()};
       if (status === 'allow' || status === 'once') {
         if (!active) { await openPrivatePage(page); active = true; }
         document.documentElement.style.visibility = '';
+        account.logout();
         repeat(30000);
       } else if (active) {
         location.reload();
       } else {
+        if (status === 'google') {
+          clearTimeout(timer);
+          get('actions').id='googleLogin';
+          return account.login();
+        }
+        account.logout();
+        if (status === 'restricted') {
+          show('此帳號尚無主站權限','請由管理者在網站訪問管理勾選主站。');
+          return repeat(30000);
+        }
         const pending = status === 'pending', blocked = status === 'block';
         const denied = status === 'denied';
         requestButton.textContent = denied || status === 'expired' ? '重新申請訪問' : '申請訪問';
-        show(pending ? '等待核准' : blocked ? '訪問已封鎖' : denied ? '本次申請已拒絕' : status === 'expired' ? '訪問已到期' : '此裝置尚未獲准',
+        show(pending ? '等待核准' : blocked ? '訪問已封鎖' : denied ? '本次申請已拒絕' : status === 'expired' ? '訪問已到期' : (document.getElementById('easonSignOut')?'帳號尚未獲准':'此裝置尚未獲准'),
           pending ? '申請已送出。管理者核准後，這個頁面會自動開啟。' : blocked ? '這個瀏覽器目前無法訪問網站。' :
           denied ? '如仍需要訪問，可以重新送出申請。' :
           status === 'seen' ? '網站已記錄本次來訪的公網 IP、瀏覽器及作業系統。送出申請後，管理者會收到通知。' :
           '網站訪問需要管理者核准。送出申請後，管理者會收到通知。',
-          pending || blocked ? [] : [requestButton, ...(['new', 'seen'].includes(status) ? [linkButton] : [])]);
+          pending || blocked ? [] : [requestButton, ...(!document.getElementById('easonSignOut') && ['new', 'seen'].includes(status) ? [linkButton] : [])]);
         repeat(pending ? 5000 : 30000);
       }
       previous = status;
@@ -166,6 +267,7 @@
     show('瀏覽器無法儲存訪問權限','請允許此網站使用瀏覽器儲存空間，再重新整理。');
     return;
   }
+  account=accounts(device,session,host);
   navigator.serviceWorker.addEventListener('message', event => {
     if (event.source !== navigator.serviceWorker.controller ||
         new URL(event.source.scriptURL).pathname !== '/access-worker.js') return;
